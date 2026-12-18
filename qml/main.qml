@@ -16,10 +16,68 @@ import Browser 1.0
 
 Window {
     id: window
-    visibility: "FullScreen"
-
-    visible: true
     color: "black"
+
+    property bool splashBooting: false
+    property bool contentReady: false
+    property string splashReadyCheck: ""
+    property string splashFailCheck: ""
+    property int splashLoadDelay: 0
+
+    function removeSplash() {
+        readyPoll.stop();
+        splashPaint.stop();
+        splash.visible = false;
+        if (splashLoader.active && !splashFade.running) {
+            splashFade.start();
+        }
+    }
+
+    function contentShown(view) {
+        if (readyPoll.running) {
+            readyPoll.view = view;
+        }
+        if (contentReady) {
+            return;
+        }
+        contentReady = true;
+        if (splashReadyCheck.length === 0) {
+            splashBooting = false;
+            splashTimeout.stop();
+        }
+        contentPaint.watch(view);
+    }
+
+    component PaintWatcher: Timer {
+        property var view: null
+        property int ticks: 0
+        property string readyCheck: "window.__kioskPainted === true"
+        signal painted()
+        interval: 100
+        repeat: true
+
+        function watch(target) {
+            view = target;
+            ticks = 0;
+            target.runJavaScript("window.__kioskPainted = false; requestAnimationFrame(function () { requestAnimationFrame(function () { window.__kioskPainted = true; }); });");
+            restart();
+        }
+
+        onTriggered: {
+            ticks++;
+            if (ticks > 100) {
+                stop();
+                painted();
+                return;
+            }
+            view.runJavaScript(readyCheck, function(result) {
+                if (result && running) {
+                    stop();
+                    painted();
+                }
+            });
+        }
+    }
 
     WebEngineView {
         id: webViewException
@@ -44,7 +102,7 @@ Window {
     WebEngineView {
         id: webView
         backgroundColor: "black"
-        url: "https://www.fancom.com"
+        url: ""
         property bool errorLoading: false
         property int loadStage: 0          // 0 = HTTPS active, 1 = HTTP fallback active, 2 = error page
         property url primaryUrl: ""
@@ -93,7 +151,7 @@ Window {
                     console.log("HTTPS reachable again, switching display back from HTTP");
                     webView.loadStage = 0;
                     webView.visible = true;
-                    splash.visible = false;
+                    window.contentShown(webView);
                     if (httpFallbackLoader.item) {
                         // Kill JS timers/websockets on the HTTP page immediately,
                         // but keep the renderer process warm in case HTTPS flaps.
@@ -103,7 +161,7 @@ Window {
                     httpsStabilityTimer.restart(); // only free the renderer after this elapses
                 } else {
                     webView.visible = true;
-                    splash.visible = false;
+                    window.contentShown(webView);
                 }
                 break
             case WebEngineView.LoadStoppedStatus:
@@ -138,10 +196,16 @@ Window {
         }
 
         onShowErrorPage: function(requestErrorCode) {
+            if (window.splashBooting) {
+                httpFallbackLoader.active = false;
+                splashRetry.restart();
+                return;
+            }
             errorLoading = true
             webViewException.errorCode = requestErrorCode
             if (webViewException.url.toString().length > 0) {
                 splash.visible = false;
+                splashLoader.active = false;
                 webView.visible = false
                 httpFallbackLoader.active = false
                 webViewException.visible = true
@@ -169,7 +233,7 @@ Window {
                 case WebEngineLoadingInfo.LoadSucceededStatus:
                     if (webViewHttp.url.toString() !== "about:blank") {
                         webViewHttp.visible = true;
-                        splash.visible = false;
+                        window.contentShown(webViewHttp);
                     }
                     break
                 case WebEngineView.LoadStoppedStatus:
@@ -188,6 +252,157 @@ Window {
             }
             onTouchSelectionMenuRequested: function(request) {
                 request.accepted = webView.disableContextMenu;
+            }
+        }
+    }
+
+    Loader {
+        id: splashLoader
+        anchors.fill: parent
+        active: false
+        property url url
+
+        sourceComponent: WebEngineView {
+            id: splashView
+            backgroundColor: "black"
+            url: splashLoader.url
+
+            onLoadingChanged: function(loadingInfo) {
+                if (loadingInfo.status === WebEngineLoadingInfo.LoadSucceededStatus) {
+                    splashPaint.watch(splashView);
+                }
+            }
+            onRenderProcessTerminated: { splashLoader.active = false }
+            onJavaScriptConsoleMessage: function(level, message, lineNumber, sourceID) {
+                console.log("splash: " + message);
+            }
+            onContextMenuRequested: {
+                request.accepted = true;
+            }
+            onTouchSelectionMenuRequested: function(request) {
+                request.accepted = true;
+            }
+        }
+    }
+
+    NumberAnimation {
+        id: splashFade
+        target: splashLoader
+        property: "opacity"
+        to: 0
+        duration: 600
+        onFinished: splashLoader.active = false
+    }
+
+    PaintWatcher {
+        id: splashPaint
+        readyCheck: "window.__kioskPainted === true && !(window.splash && window.splash.ready === false)"
+        onPainted: {
+            console.log("Splash page painted");
+            if (!window.contentReady) {
+                splash.visible = false;
+            }
+            if (mainLoadTimer.running) {
+                mainLoadTimer.interval = window.splashLoadDelay;
+                mainLoadTimer.restart();
+            }
+        }
+    }
+
+    PaintWatcher {
+        id: contentPaint
+        onPainted: {
+            if (window.splashReadyCheck.length > 0 && window.splashBooting) {
+                console.log("Page painted, waiting for ready check");
+                readyPoll.view = view;
+                readyPoll.start();
+                return;
+            }
+            console.log("Page painted, removing splash");
+            window.removeSplash();
+        }
+    }
+
+    Timer {
+        id: readyPoll
+        property var view: null
+        interval: 250
+        repeat: true
+        onTriggered: {
+            if (!view) {
+                return;
+            }
+            var check = "!!(" + window.splashReadyCheck + ")";
+            if (window.splashFailCheck.length > 0) {
+                check = "(" + window.splashFailCheck + ") ? \"failed\" : " + check;
+            }
+            view.runJavaScript(check, function(result) {
+                if (result === "failed" && readyPoll.running) {
+                    readyPoll.stop();
+                    console.log("Page reported a startup failure, reloading in " + failReload.interval + " ms");
+                    window.contentReady = false;
+                    failReload.view = readyPoll.view;
+                    failReload.start();
+                } else if (result && readyPoll.running) {
+                    readyPoll.stop();
+                    console.log("Page ready, removing splash in " + readyDelay.interval + " ms");
+                    if (splashLoader.item) {
+                        splashLoader.item.runJavaScript("window.splash && window.splash.settle && window.splash.settle()");
+                    }
+                    readyDelay.start();
+                }
+            });
+        }
+    }
+
+    Timer {
+        id: failReload
+        property var view: null
+        interval: 2000
+        onTriggered: {
+            if (view && window.splashBooting) {
+                view.reloadAndBypassCache();
+            }
+        }
+    }
+
+    Timer {
+        id: readyDelay
+        interval: 0
+        onTriggered: window.removeSplash()
+    }
+
+    Timer {
+        id: mainLoadTimer
+        onTriggered: {
+            if (webView.url.toString() === "") {
+                console.log("Loading " + webView.primaryUrl);
+                webView.url = webView.primaryUrl;
+            }
+        }
+    }
+
+    Timer {
+        id: splashRetry
+        interval: 2000
+        onTriggered: {
+            webView.loadStage = 0;
+            if (webView.url == webView.primaryUrl) {
+                webView.reloadAndBypassCache();
+            } else {
+                webView.url = webView.primaryUrl;
+            }
+        }
+    }
+
+    Timer {
+        id: splashTimeout
+        interval: 240000
+        onTriggered: {
+            console.log("Splash timeout reached, resuming normal error handling");
+            window.splashBooting = false;
+            if (window.contentReady) {
+                window.removeSplash();
             }
         }
     }
@@ -257,9 +472,14 @@ Window {
 
                         if (typeof settings["URL"] != "undefined") {
                             webView.primaryUrl = settings["URL"];
-                            webView.url = settings["URL"];
                         }
 
+                        if (typeof settings["BootSplashSignal"] != "undefined") {
+                            window.bootSplashSignal = settings["BootSplashSignal"];
+                        }
+                        if (typeof settings["BootSplashDelay"] != "undefined") {
+                            bootSplashDelay.interval = settings["BootSplashDelay"];
+                        }
                         if (typeof settings["FallbackToHttp"] != "undefined") {
                             webView.fallbackToHttp = settings["FallbackToHttp"];
                         }
@@ -285,6 +505,32 @@ Window {
                             splash.source = settings["SplashScreen"];
                         }
 
+                        if (typeof settings["SplashTimeout"] != "undefined") {
+                            splashTimeout.interval = parseInt(settings["SplashTimeout"]);
+                        }
+
+                        if (typeof settings["SplashLoadDelay"] != "undefined") {
+                            window.splashLoadDelay = parseInt(settings["SplashLoadDelay"]);
+                        }
+
+                        if (typeof settings["SplashReadyDelay"] != "undefined") {
+                            readyDelay.interval = parseInt(settings["SplashReadyDelay"]);
+                        }
+
+                        if (typeof settings["SplashReadyCheck"] != "undefined") {
+                            window.splashReadyCheck = settings["SplashReadyCheck"];
+                        }
+                        if (typeof settings["SplashFailCheck"] != "undefined") {
+                            window.splashFailCheck = settings["SplashFailCheck"];
+                        }
+
+                        if (typeof settings["SplashURL"] != "undefined") {
+                            splashLoader.url = settings["SplashURL"];
+                            splashLoader.active = true;
+                            window.splashBooting = true;
+                            splashTimeout.start();
+                        }
+
                         if (typeof settings["ErrorURL"] != "undefined") {
                             webViewException.url = settings["ErrorURL"];
                             webView.settings.errorPageEnabled = false
@@ -302,6 +548,13 @@ Window {
                         console.error("Failed to parse settings file: " + e)
                     }
                 }
+                if (splashLoader.active && window.splashLoadDelay > 0) {
+                    mainLoadTimer.interval = window.splashLoadDelay + 10000;
+                    mainLoadTimer.start();
+                } else if (webView.primaryUrl.toString() !== "") {
+                    webView.url = webView.primaryUrl;
+                }
+                window.showAfterBootSplash();
             }
         }
 
@@ -314,7 +567,7 @@ Window {
         visible: false
 
         onStatusChanged: {
-            if (status === Image.Ready) {
+            if (status === Image.Ready && !window.contentReady) {
                 visible = true;
             }
         }
@@ -328,8 +581,47 @@ Window {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.margins: 20
-        visible: webView.loadStage === 1
+        visible: webView.loadStage === 1 && !splashLoader.active
         z: 10
+    }
+
+    Timer {
+        id: visibilityFallback
+        interval: 3000
+        running: true
+        onTriggered: window.visibility = Window.FullScreen
+    }
+
+    property string bootSplashSignal: ""
+
+    function showAfterBootSplash() {
+        visibilityFallback.stop();
+        if (bootSplashSignal === "") {
+            window.visibility = Window.FullScreen;
+            return;
+        }
+        var check = new XMLHttpRequest();
+        check.onreadystatechange = function() {
+            if (check.readyState !== XMLHttpRequest.DONE)
+                return;
+            if (check.status === 200 || check.responseText !== "") {
+                window.visibility = Window.FullScreen;
+                return;
+            }
+            var put = new XMLHttpRequest();
+            put.open("PUT", "file://" + bootSplashSignal);
+            put.send("1");
+            console.log("Boot splash handover, showing window in " + bootSplashDelay.interval + " ms");
+            bootSplashDelay.start();
+        };
+        check.open("GET", "file://" + bootSplashSignal);
+        check.send();
+    }
+
+    Timer {
+        id: bootSplashDelay
+        interval: 900
+        onTriggered: window.visibility = Window.FullScreen
     }
 
     Timer {
