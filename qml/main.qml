@@ -21,37 +21,54 @@ Window {
     visible: true
     color: "black"
 
-    WebEngineView {
-        id: webViewException
-        backgroundColor: "black"
-        url: ""
-        property int errorCode
+    Loader {
+        id: exceptionLoader
         anchors.fill: parent
-        visible: false
-        onRenderProcessTerminated: { Qt.exit(1) }
-        onLoadingChanged: function(loadingInfo) {
-            switch (loadingInfo.status) {
-            case WebEngineLoadingInfo.LoadSucceededStatus:
-                webViewException.runJavaScript("document.getElementById('custom-error-content').innerHTML = document.getElementById('custom-error-content').innerHTML.replace('%CODE%'," + errorCode + ");");
-                break
-            case WebEngineView.LoadFailedStatus:
-                console.log("exception page loading failure: ", loadingInfo.errorString)
-                break
+        active: false
+        property url errorUrl: ""
+        property int errorCode
+
+        sourceComponent: WebEngineView {
+            id: webViewException
+            backgroundColor: "black"
+            url: exceptionLoader.errorUrl
+            settings.errorPageEnabled: false
+            onRenderProcessTerminated: { Qt.exit(1) }
+            onLoadingChanged: function(loadingInfo) {
+                switch (loadingInfo.status) {
+                case WebEngineLoadingInfo.LoadSucceededStatus:
+                    webViewException.runJavaScript("document.getElementById('custom-error-content').innerHTML = document.getElementById('custom-error-content').innerHTML.replace('%CODE%'," + exceptionLoader.errorCode + ");");
+                    break
+                case WebEngineView.LoadFailedStatus:
+                    console.log("exception page loading failure: ", loadingInfo.errorString)
+                    break
+                }
             }
         }
+    }
+
+    WebEngineProfile {
+        id: kioskProfile
+        storageName: "kiosk"
+        offTheRecord: false
+        persistentStoragePath: "/mnt/data/kiosk-cache"
+        cachePath: "/mnt/data/kiosk-cache/http"
+        httpCacheType: WebEngineProfile.DiskHttpCache
+        httpCacheMaximumSize: 50 * 1024 * 1024
+        persistentCookiesPolicy: WebEngineProfile.NoPersistentCookies
     }
 
     WebEngineView {
         id: webView
         backgroundColor: "black"
-        url: "https://www.fancom.com"
+        url: ""
         property bool errorLoading: false
         property int loadStage: 0          // 0 = HTTPS active, 1 = HTTP fallback active, 2 = error page
         property url primaryUrl: ""
         property bool fallbackToHttp: false
         signal showErrorPage(int requestErrorCode)
         anchors.fill: parent
-        profile.httpCacheType: WebEngineProfile.NoCache
+        profile: kioskProfile
         visible: false
         property bool disableContextMenu: false
 
@@ -88,6 +105,7 @@ Window {
                 break
             case WebEngineLoadingInfo.LoadSucceededStatus:
                 errorLoading = false
+                exceptionLoader.active = false
                 if (webView.loadStage === 1) {
                     // Background recovery check succeeded - HTTPS is back.
                     console.log("HTTPS reachable again, switching display back from HTTP");
@@ -126,7 +144,7 @@ Window {
         }
         onJavaScriptConsoleMessage: {
             if (level === WebEngineView.ErrorMessageLevel) {
-                if (webView.loadStage === 0 && webViewException.url.toString() !== "" && message.indexOf("ChunkLoadError") >= 0) {
+                if (webView.loadStage === 0 && exceptionLoader.errorUrl.toString() !== "" && message.indexOf("ChunkLoadError") >= 0) {
                     console.error("Show errorpage due to JS error")
                     handleLoadFailure(500);
                 }
@@ -139,12 +157,12 @@ Window {
 
         onShowErrorPage: function(requestErrorCode) {
             errorLoading = true
-            webViewException.errorCode = requestErrorCode
-            if (webViewException.url.toString().length > 0) {
+            exceptionLoader.errorCode = requestErrorCode
+            if (exceptionLoader.errorUrl.toString().length > 0) {
                 splash.visible = false;
                 webView.visible = false
                 httpFallbackLoader.active = false
-                webViewException.visible = true
+                exceptionLoader.active = true
                 reloader.restart()
             }
         }
@@ -170,6 +188,7 @@ Window {
                     if (webViewHttp.url.toString() !== "about:blank") {
                         webViewHttp.visible = true;
                         splash.visible = false;
+                        exceptionLoader.active = false;
                     }
                     break
                 case WebEngineView.LoadStoppedStatus:
@@ -286,9 +305,8 @@ Window {
                         }
 
                         if (typeof settings["ErrorURL"] != "undefined") {
-                            webViewException.url = settings["ErrorURL"];
+                            exceptionLoader.errorUrl = settings["ErrorURL"];
                             webView.settings.errorPageEnabled = false
-                            webViewException.settings.errorPageEnabled = false
                         }
 
                         if (typeof settings["RetryInterval"] != "undefined") {
@@ -311,7 +329,8 @@ Window {
     Image {
         id: splash
         anchors.fill: parent
-        visible: false
+        source: "file:/usr/share/fancom/logo.png"
+        visible: true
 
         onStatusChanged: {
             if (status === Image.Ready) {
