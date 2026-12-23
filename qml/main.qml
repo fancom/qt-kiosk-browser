@@ -360,7 +360,9 @@ Window {
         property var view: null
         interval: 2000
         onTriggered: {
-            if (view && window.splashBooting) {
+            // Also after splashTimeout: skipping this reload would leave the
+            // splash up forever, as nothing else would show the page again.
+            if (view) {
                 view.reloadAndBypassCache();
             }
         }
