@@ -371,7 +371,13 @@ Window {
     Timer {
         id: readyDelay
         interval: 0
-        onTriggered: window.removeSplash()
+        onTriggered: {
+            // Startup is done: from here on a failure must show the error page,
+            // not a black screen until splashTimeout.
+            window.splashBooting = false;
+            splashTimeout.stop();
+            window.removeSplash();
+        }
     }
 
     Timer {
