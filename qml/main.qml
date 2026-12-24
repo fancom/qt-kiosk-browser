@@ -202,7 +202,11 @@ Window {
                 return;
             }
             errorLoading = true
-            webViewException.errorCode = requestErrorCode
+            // The page is loaded once at startup, reload it to show the new code
+            if (webViewException.errorCode !== requestErrorCode) {
+                webViewException.errorCode = requestErrorCode
+                webViewException.reload()
+            }
             if (webViewException.url.toString().length > 0) {
                 splash.visible = false;
                 splashLoader.active = false;
